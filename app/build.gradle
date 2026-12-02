@@ -25,9 +25,20 @@ android {
     productFlavors {
         create("HU_NAN") {
             dimension "region"
+            buildConfigField "String", "DEMO_KEY", '"4eeeae5dbf013735"'
+            buildConfigField "String", "DEMO_SECRET", '"e87f37e6c7b1cc3176ce9a86bcbc88b4"'
+            buildConfigField "String", "BASE_URL", '"https://www.sobds.com"'
+            buildConfigField "String", "APP_TOKEN_URL", '"Api/Yc/getToken"'
+            buildConfigField "String", "SDK_TOKEN_URL", '"Api/Yc/getSdkToken"'
         }
         create("GUANG_DONG") {
             dimension "region"
+            buildConfigField "String", "DEMO_KEY", '"1087678280909193216"'
+            buildConfigField "String", "DEMO_SECRET", '"0F0E81967BD3FDF5C3D3CF14CD254ABD"'
+            buildConfigField "String", "BASE_URL", '"https://gdcors.gdgs.cn:9001/api/open"'
+            buildConfigField "String", "APP_TOKEN_URL", '"auth/getToken"'
+            buildConfigField "String", "SDK_TOKEN_URL", '"auth/getSdkToken"'
+            applicationIdSuffix ".open"
         }
 
     }
@@ -77,8 +88,9 @@ dependencies {
     debugImplementation libs.androidx.ui.test.manifest
     implementation ("com.github.li-xiaojun:XPopup:2.9.19")
 
-    implementation 'com.github.sodbs:esurvey_sdk:4.3'
+    implementation 'com.github.sodbs:esurvey_sdk:4.10'
     implementation ("com.blankj:utilcodex:1.31.1")
+    implementation 'com.elvishew:xlog:1.11.1'
 
     implementation 'joda-time:joda-time:2.10.6'
     implementation(name: 'rtk-debug', ext: 'aar')

@@ -1,11 +1,17 @@
-package com.esurvey.esurvey_sdk.utils
+package com.esurvey.esurvey_sdk_demo.utils
 
+import android.util.Log
+import com.blankj.utilcode.util.TimeUtils
 import com.blankj.utilcode.util.ToastUtils
-import com.esurvey.esurvey_sdk_demo.utils.HttpClientUtils
-import com.esurvey.esurvey_sdk_demo.utils.HttpClientUtils.OnRequestCallBack
+import com.esurvey.esurvey_sdk_demo.BuildConfig
+import com.esurvey.esurvey_sdk.utils.HttpClientUtils.OnRequestCallBack
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.time.LocalDateTime
 
 
 /**
@@ -14,17 +20,10 @@ import org.json.JSONObject
  * @create: 2024-12-26 15:46
  **/
 object Api {
-    //=============================在这里填写你们自己申请的SDK===========================================//
 
-    // BaseUrl 有两种，开放平台和问北平台，请按需配置
-    private const val BASE_URL = "https://www.sobds.com"
-//    private const val BASE_URL = "https://www.sobds.com"
-    const val key = ""
-    const val secret = ""
-    //========================================================================//
-
-
-
+    private const val BASE_URL = BuildConfig.BASE_URL
+     val key = BuildConfig.DEMO_KEY
+     val secret = BuildConfig.DEMO_SECRET
 
     var appToken = ""
     var sdkToken = ""
@@ -45,7 +44,7 @@ object Api {
             } catch (e: Exception) {
             }
 
-            HttpClientUtils.post("$BASE_URL/Api/Yc/getToken", jsonRequest.toString(), null, object: OnRequestCallBack {
+            HttpClientUtils.post("$BASE_URL/${BuildConfig.APP_TOKEN_URL}", jsonRequest.toString(), null, object: OnRequestCallBack {
                 override fun onSuccess(json: String) {
                     val jsonObject = JSONObject(json)
                     val code = jsonObject.optInt("code")
@@ -85,7 +84,7 @@ object Api {
                 jsonRequest.put("userId", userId)
             } catch (e: Exception) {
             }
-            HttpClientUtils.post("$BASE_URL/Api/Yc/getSdkToken", jsonRequest.toString(), appToken,  object: OnRequestCallBack {
+            HttpClientUtils.post("$BASE_URL/${BuildConfig.SDK_TOKEN_URL}", jsonRequest.toString(), appToken,  object: OnRequestCallBack {
                 override fun onSuccess(json: String) {
                     val jsonObject = JSONObject(json)
                     val code = jsonObject.optInt("code")

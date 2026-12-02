@@ -2,7 +2,6 @@
 
 package com.esurvey.esurvey_sdk_demo
 
-import android.Manifest
 import android.bluetooth.BluetoothAdapter
 import android.content.Intent
 import android.os.Build
@@ -32,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -55,11 +55,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import com.esurvey.esurvey_sdk.ui.theme.Esurvey_sdk_demoTheme
 import com.esurvey.sdk.out.ESurvey
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -81,6 +83,7 @@ import com.esurvey.sdk.out.data.BluetoothInfo
 import com.esurvey.sdk.out.data.Constant
 import com.esurvey.sdk.out.data.EAntennaDeviceInfo
 import com.esurvey.sdk.out.data.ESEnvironment
+import com.esurvey.sdk.out.data.ESFallAlarmEvent
 import com.esurvey.sdk.out.data.LocationState
 import com.esurvey.sdk.out.exception.EsException
 import com.esurvey.sdk.out.listener.ESAntennaAuthListener
@@ -105,14 +108,29 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.random.Random
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.TopAppBar
 import androidx.compose.foundation.layout.RowScope
-import com.esurvey.esurvey_sdk_demo.ui.theme.Esurvey_sdk_demoTheme
-import com.esurvey.esurvey_sdk_demo.BuildConfig
-import kotlin.text.format
+import com.elvishew.xlog.LogConfiguration
+import com.elvishew.xlog.LogLevel
+import com.elvishew.xlog.XLog
+import com.elvishew.xlog.printer.AndroidPrinter
+import com.elvishew.xlog.printer.Printer
+import com.elvishew.xlog.printer.file.FilePrinter
+import com.elvishew.xlog.printer.file.backup.BackupStrategy2
+import com.elvishew.xlog.printer.file.backup.FileSizeBackupStrategy2
+import com.elvishew.xlog.printer.file.naming.DateFileNameGenerator
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 
 class MainActivity : ComponentActivity() {
@@ -141,6 +159,16 @@ class MainActivity : ComponentActivity() {
 
     val bluetoothDeviceList = mutableStateListOf<BluetoothInfo>()
     val logList = mutableStateListOf<String>()
+    private val fallAlarmStates = mutableStateMapOf<ESFallAlarmEvent.Type, ESFallAlarmEvent>()
+    private var fallAlarmDeviceAddress by mutableStateOf<String?>(null)
+    private var lastFallAlarm by mutableStateOf<ESFallAlarmEvent?>(null)
+    private var lastBlePimuFrame by mutableStateOf<String?>(null)
+    private var bleImuRequestStatus by mutableStateOf<String?>(null)
+    private val alarmHistory = mutableStateListOf<AlarmHistoryRecord>()
+
+    var isLogToFileSwitch by mutableStateOf(false)
+    var showSettingsPanel by mutableStateOf(false)
+    var showPostureDetection by mutableStateOf(false)
 
     var messageState by mutableStateOf("暂无日志")
 
@@ -149,7 +177,7 @@ class MainActivity : ComponentActivity() {
     val lat = 28.149546
 
 
-    val appUserId = System.nanoTime().toString() + Random.nextInt(1, 999999)
+    val appUserId = if (BuildConfig.FLAVOR == AppFlavor.GUANG_DONG) "GD_TEST" else System.nanoTime().toString() + Random.nextInt(1, 999999)
 
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -161,6 +189,14 @@ class MainActivity : ComponentActivity() {
             instance.setEnvironment(ESEnvironment.GUANG_DONG)
         }
         instance.setKey(Api.key)
+        instance.setOnFallAlarmListener { address, event ->
+            lifecycleScope.launch { recordFallAlarm(address, event) }
+        }
+        instance.setOnPimuFrameListener { source, frame ->
+            if (source == Constant.ANTENNA_SOURCE_BLUETOOTH) {
+                lifecycleScope.launch { lastBlePimuFrame = frame }
+            }
+        }
 
         instance.setOnUsbAttachChangeListener(object : ESUsbAttachChangeListener {
             override fun onChange(isAttach: Boolean) {
@@ -171,6 +207,7 @@ class MainActivity : ComponentActivity() {
 
         onPermissionRequest()
         TipsSoundsService.init(this)
+        initXLog(false)
 
 
         MainScope().launch {
@@ -193,22 +230,111 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             Esurvey_sdk_demoTheme {
+                if (showPostureDetection) {
+                    PostureDetectionPage()
+                    return@Esurvey_sdk_demoTheme
+                }
                 val rememberDrawerState = rememberDrawerState(DrawerValue.Closed)
                 ModalNavigationDrawer(
                     drawerState = rememberDrawerState,
                     drawerContent = {
                         ModalDrawerSheet() {
-                            Text(
-                                when (BuildConfig.FLAVOR) {
-                                    AppFlavor.GUANG_DONG -> "广东易测开放平台"
-                                    else -> "易测"
-                                }, modifier = Modifier.padding(16.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    when (BuildConfig.FLAVOR) {
+                                        AppFlavor.GUANG_DONG -> "广东易测开放平台"
+                                        else -> "易测"
+                                    }
+                                )
+                                Icon(
+                                    imageVector = Icons.Filled.Settings,
+                                    contentDescription = "设置",
+                                    modifier = Modifier.clickable { showSettingsPanel = true },
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            val demoApp = application as App
+                            ListItem(
+                                headlineContent = { Text("手机日志") },
+                                supportingContent = {
+                                    Text("文件管理器 → 下载 → ${demoApp.phoneLogDir.name}")
+                                },
+                                trailingContent = {
+                                    Switch(
+                                        checked = demoApp.isPhoneLogEnabled,
+                                        onCheckedChange = { enabled ->
+                                            if (enabled) {
+                                                requestLogFilePermission(
+                                                    onGranted = {
+                                                        if (!demoApp.setPhoneLogEnabled(true)) {
+                                                            ToastUtils.showShort("无法写入下载目录")
+                                                        }
+                                                    },
+                                                    onDenied = {}
+                                                )
+                                            } else {
+                                                demoApp.setPhoneLogEnabled(false)
+                                            }
+                                        }
+                                    )
+                                }
                             )
-                            Spacer(Modifier.padding(vertical = 10.dp))
                             LogBox()
                         }
                     }
                 ) {
+                    if (showSettingsPanel) {
+                        Dialog(onDismissRequest = { showSettingsPanel = false }) {
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(containerColor = Color.White)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Text("设置", style = MaterialTheme.typography.titleMedium)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("日志落盘")
+                                        Switch(
+                                            checked = isLogToFileSwitch,
+                                            onCheckedChange = { checked ->
+                                                if (checked) {
+                                                    requestLogFilePermission(
+                                                        onGranted = {
+                                                            isLogToFileSwitch = true
+                                                            initXLog(true)
+                                                        },
+                                                        onDenied = { }
+                                                    )
+                                                } else {
+                                                    isLogToFileSwitch = false
+                                                    initXLog(false)
+                                                }
+                                            }
+                                        )
+                                    }
+                                    Text(
+                                        "日志路径: ${getLogDir().absolutePath}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     val scope = rememberCoroutineScope()
                     Scaffold(
                         floatingActionButton = {
@@ -240,15 +366,15 @@ class MainActivity : ComponentActivity() {
                                     .widthIn(max = 360.dp)
                                     .padding( vertical = 8.dp)
                             ) {
-                                if (Api.key.isEmpty() || Api.secret.isEmpty()) {
-                                    NoKeyApp()
+                            if (Api.key.isEmpty() || Api.secret.isEmpty()) {
+                                NoKeyApp()
+                            } else {
+                                if (permissionFlag) {
+                                    App()
                                 } else {
-                                    if (permissionFlag) {
-                                        App()
-                                    } else {
-                                        UnPermissionApp()
-                                    }
+                                    UnPermissionApp()
                                 }
+                            }
 
                             }
                         }
@@ -259,15 +385,21 @@ class MainActivity : ComponentActivity() {
     }
 
 
+    override fun onDestroy() {
+        instance.setOnFallAlarmListener(null)
+        instance.setOnPimuFrameListener(null)
+        super.onDestroy()
+    }
+
     private fun onPermissionRequest() {
         val permissions: MutableList<String> = ArrayList()
-        permissions.add(Manifest.permission.ACCESS_COARSE_LOCATION)
-        permissions.add(Manifest.permission.ACCESS_FINE_LOCATION)
+        permissions.add(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        permissions.add(android.Manifest.permission.ACCESS_FINE_LOCATION)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            permissions.add(Manifest.permission.BLUETOOTH_SCAN)
-            permissions.add(Manifest.permission.BLUETOOTH_ADVERTISE)
-            permissions.add(Manifest.permission.BLUETOOTH_CONNECT)
+            permissions.add(android.Manifest.permission.BLUETOOTH_SCAN)
+            permissions.add(android.Manifest.permission.BLUETOOTH_ADVERTISE)
+            permissions.add(android.Manifest.permission.BLUETOOTH_CONNECT)
         }
 
         PermissionUtils.permission(
@@ -400,6 +532,7 @@ class MainActivity : ComponentActivity() {
         ) {
             DeviceStatusBox()
             ConnectionControlBox()
+            PostureDetectionEntryCard()
             LocationServiceBox()
             DeviceFunctionBox()
             Ota()
@@ -421,6 +554,9 @@ class MainActivity : ComponentActivity() {
                                             appUserId,
                                             Api.sdkToken
                                         )
+                                        fallAlarmStates.clear()
+                                        lastBlePimuFrame = null
+                                        bleImuRequestStatus = null
                                         syncLog("正在连接蓝牙设备")
                                         instance.stopBluetoothScan()
                                         bluetoothDeviceList.clear()
@@ -438,11 +574,237 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
+    private fun PostureDetectionEntryCard() {
+        val hasActiveAlarms = fallAlarmStates.values.any { it.state == ESFallAlarmEvent.State.START }
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { showPostureDetection = true },
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = Color.White)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        "姿态检测",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Light
+                    )
+                    Text(
+                        when {
+                            hasActiveAlarms -> "有活跃告警"
+                            alarmHistory.isNotEmpty() -> "历史 ${alarmHistory.size} 条 · IMU 姿态"
+                            else -> "跌倒告警 · IMU 姿态"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (hasActiveAlarms) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Icon(
+                    Icons.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+
+    @Composable
+    private fun PostureDetectionPage() {
+        BackHandler { showPostureDetection = false }
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = { Text("姿态检测") },
+                    navigationIcon = {
+                        IconButton(onClick = { showPostureDetection = false }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                        }
+                    }
+                )
+            }
+        ) { contentPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFFF3F4F6))
+            ) {
+                Column(
+                    Modifier
+                        .padding(contentPadding)
+                        .align(Alignment.TopCenter)
+                        .widthIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    // IMU 姿态控制
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color.White)
+                    ) {
+                        Column(
+                            Modifier.padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text("蓝牙 IMU 姿态", style = MaterialTheme.typography.titleSmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                PrimaryButton(onClick = { requestImuOutput(true) }) {
+                                    Text("开启姿态")
+                                }
+                                PrimaryButton(onClick = { requestImuOutput(false) }) {
+                                    Text("关闭姿态")
+                                }
+                            }
+                            bleImuRequestStatus?.let {
+                                Text(it, style = MaterialTheme.typography.bodySmall)
+                            }
+                            lastBlePimuFrame?.let { frame ->
+                                Text("最近蓝牙姿态", style = MaterialTheme.typography.labelSmall)
+                                Text(frame, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+
+                    // 跌倒告警
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color.White)
+                    ) {
+                        Column(
+                            Modifier.padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text("跌倒告警", style = MaterialTheme.typography.titleSmall)
+                            val activeAlarms =
+                                fallAlarmStates.values.filter { it.state == ESFallAlarmEvent.State.START }
+                            if (activeAlarms.isEmpty()) {
+                                Text("等待蓝牙告警", style = MaterialTheme.typography.bodySmall)
+                            }
+                            activeAlarms.forEach { alarm ->
+                                Text(
+                                    "${fallAlarmLabel(alarm.type)} #${alarm.eventId}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                            lastFallAlarm?.let { alarm ->
+                                Text(
+                                    "最近告警 $fallAlarmDeviceAddress",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Text(
+                                    "${fallAlarmLabel(alarm.type)} ${alarm.state} #${alarm.eventId} · ${alarm.uptimeMillis} ms",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                Text(
+                                    "倾角 ${alarm.tiltDegrees}°，峰值 ${alarm.peakG} g",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    }
+
+                    // 告警历史记录
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color.White)
+                    ) {
+                        Column(
+                            Modifier.padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "告警历史 (${alarmHistory.size})",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                if (alarmHistory.isNotEmpty()) {
+                                    Text(
+                                        "清空",
+                                        modifier = Modifier.clickable { alarmHistory.clear() },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                            if (alarmHistory.isEmpty()) {
+                                Text(
+                                    "暂无记录",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            alarmHistory.forEach { record ->
+                                HorizontalDivider(
+                                    Modifier.padding(vertical = 2.dp),
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        record.timestamp,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        if (record.isStart) "触发" else "解除",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (record.isStart) MaterialTheme.colorScheme.error
+                                        else Color(0xFF4CAF50)
+                                    )
+                                }
+                                Text(
+                                    "${record.type} #${record.eventId} · ${record.address}",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Text(
+                                    "倾角 ${record.tiltDegrees}°  峰值 ${record.peakG}g  设备时间 ${record.deviceUptimeMs}ms",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun requestImuOutput(enabled: Boolean) {
+        val action = if (enabled) "开启" else "关闭"
+        val status = if (instance.setImuBluetoothOutputEnabled(enabled)) {
+            if (enabled) lastBlePimuFrame = null
+            "已提交${action}请求，固件应答见日志"
+        } else {
+            "连接不可用，未提交${action}请求"
+        }
+        bleImuRequestStatus = status
+    }
+
+    @Composable
     fun LogBox() {
         LaunchedEffect(true) {
             instance.setOnAntennaOriginMessageListener(object : ESAntennaOriginMessageListener {
                 override fun onMessage(message: String) {
-                    logList.add(0, message)
+                    appendLog(message)
                 }
             })
         }
@@ -644,8 +1006,8 @@ class MainActivity : ComponentActivity() {
                                 }
                             } else {
                                 PermissionUtils.permission(
-                                    Manifest.permission.WRITE_EXTERNAL_STORAGE,
-                                    Manifest.permission.READ_EXTERNAL_STORAGE
+                                    android.Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                                    android.Manifest.permission.READ_EXTERNAL_STORAGE
                                 )
                                     .callback(object : PermissionUtils.SimpleCallback {
                                         override fun onGranted() {
@@ -807,6 +1169,33 @@ class MainActivity : ComponentActivity() {
                         label = {
                             Text(
                                 "网络数据参与结算: ${if (locationState!!.networkDiffSync) "是" else "否"}",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    )
+
+                    val difSource = if (locationState!!.diffSyncSource == 1) {
+                        "FM"
+                    } else if (locationState!!.diffSyncSource == 2) {
+                        "手机蜂窝"
+                    } else {
+                        "终端4G"
+                    }
+                    SuggestionChip(
+                        onClick = { },
+                        label = {
+                            Text(
+                                "差分数据来源: $difSource",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    )
+
+                    SuggestionChip(
+                        onClick = { },
+                        label = {
+                            Text(
+                                "数据类型: ${locationState!!.dataType}",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
@@ -1035,6 +1424,42 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            PrimaryButton(
+                onClick = {
+                    instance.set4GStatus(true)
+                },
+                enabled = bluetoothFlag || usbFlag,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(30.dp)
+            ) {
+                Text(
+                    "4G开",
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
+
+            PrimaryButton(
+                onClick = {
+                    instance.set4GStatus(false)
+                },
+                enabled = bluetoothFlag || usbFlag,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(30.dp)
+            ) {
+                Text(
+                    "4G关闭",
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
+        }
+
         // 基准站坐标配置
         AnimatedVisibility(gnssWorkMode == 1) {
             PrimaryButton(
@@ -1169,7 +1594,8 @@ class MainActivity : ComponentActivity() {
                         }
                         lifecycleScope.launch {
                             syncLog("正在获取SDKToken")
-                            Api.getSdkToken(appUserId) { flag ->
+                            Api.getSdkToken(appUserId) { _ ->
+                                @Suppress("DEPRECATION")
                                 val bluetoothAdapter = BluetoothAdapter.getDefaultAdapter()
                                 if (bluetoothAdapter == null) {
                                     ToastUtils.showShort("设备不支持蓝牙")
@@ -1264,6 +1690,11 @@ class MainActivity : ComponentActivity() {
                         isOta = false
                     }
                     if (disConnectSource == Constant.ANTENNA_SOURCE_BLUETOOTH) {
+                        lifecycleScope.launch {
+                            fallAlarmStates.clear()
+                            lastBlePimuFrame = null
+                            bleImuRequestStatus = null
+                        }
                         bluetoothFlag = false
                         if (instance.usbConnectStatus) {
                             locationSource = Constant.ANTENNA_SOURCE_USB
@@ -1366,12 +1797,131 @@ class MainActivity : ComponentActivity() {
         })
     }
 
-    private fun syncLog(message: String) {
+    private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+
+    private fun recordFallAlarm(address: String, event: ESFallAlarmEvent) {
+        if (fallAlarmDeviceAddress != address) {
+            fallAlarmStates.clear()
+            fallAlarmDeviceAddress = address
+        }
+        val previous = fallAlarmStates[event.type]
+        val state: ESFallAlarmEvent.State = event.state
+        when (state) {
+            ESFallAlarmEvent.State.START -> {
+                if (previous == null || event.uptimeMillis > previous.uptimeMillis) {
+                    fallAlarmStates[event.type] = event
+                }
+            }
+            ESFallAlarmEvent.State.CLEAR -> {
+                val matchesActiveAlarm = previous == null || previous.state != ESFallAlarmEvent.State.START ||
+                    previous.eventId == event.eventId
+                if (matchesActiveAlarm && (previous == null || event.uptimeMillis >= previous.uptimeMillis)) {
+                    fallAlarmStates[event.type] = event
+                }
+            }
+        }
+        lastFallAlarm = event
+
+        if (alarmHistory.size >= 200) alarmHistory.removeAt(alarmHistory.lastIndex)
+        alarmHistory.add(0, AlarmHistoryRecord(
+            timestamp = timeFmt.format(Date()),
+            address = address,
+            type = fallAlarmLabel(event.type),
+            isStart = event.state == ESFallAlarmEvent.State.START,
+            eventId = event.eventId,
+            deviceUptimeMs = event.uptimeMillis.toString(),
+            tiltDegrees = event.tiltDegrees,
+            peakG = event.peakG
+        ))
+
+        appendLog("告警 $address ${fallAlarmLabel(event.type)} ${event.state} #${event.eventId} ${event.uptimeMillis} ms")
+    }
+
+    private fun fallAlarmLabel(type: ESFallAlarmEvent.Type): String = when (type) {
+        ESFallAlarmEvent.Type.TILT -> "持续倾斜"
+        ESFallAlarmEvent.Type.FALL_SUSPECTED -> "疑似跌倒"
+    }
+
+    private fun appendLog(message: String) {
         if (message.isEmpty()) {
             return
         }
         logList.add(0, message)
+        XLog.i(message)
+    }
+
+    private fun syncLog(message: String) {
+        appendLog(message)
         ToastUtils.showShort(message)
+    }
+
+    private fun initXLog(fileEnabled: Boolean) {
+        val config = LogConfiguration.Builder()
+            .logLevel(LogLevel.ALL)
+            .build()
+        val printers = mutableListOf<Printer>(AndroidPrinter(true))
+        if (fileEnabled) {
+            val logDir = getLogDir()
+            logDir.mkdirs()
+            printers.add(
+                FilePrinter.Builder(logDir.absolutePath)
+                    .fileNameGenerator(DateFileNameGenerator())
+                    .backupStrategy(FileSizeBackupStrategy2(10 * 1024 * 1024, BackupStrategy2.NO_LIMIT))
+                    .build()
+            )
+        }
+        XLog.init(config, *printers.toTypedArray())
+    }
+
+    private fun getLogDir(): File {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            File(Environment.getExternalStorageDirectory(), "esurvey_logs")
+        } else {
+            File(getExternalFilesDir(null), "xlog")
+        }
+    }
+
+    private fun requestLogFilePermission(onGranted: () -> Unit, onDenied: () -> Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (Environment.isExternalStorageManager()) {
+                onGranted()
+            } else {
+                XPopup.Builder(this)
+                    .asConfirm(
+                        "需要文件访问权限",
+                        "保存日志需要允许访问所有文件。授权后返回 Demo，再打开开关。",
+                        "",
+                        "确定",
+                        {
+                            try {
+                                val intent = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                                ActivityUtils.getTopActivity().startActivity(intent)
+                            } catch (e: Exception) {
+                                val intent = Intent(Settings.ACTION_SETTINGS)
+                                this@MainActivity.startActivity(intent)
+                            }
+                        },
+                        { onDenied() },
+                        true
+                    )
+                    .show()
+            }
+        } else {
+            PermissionUtils.permission(
+                android.Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                android.Manifest.permission.READ_EXTERNAL_STORAGE
+            )
+                .callback(object : PermissionUtils.SimpleCallback {
+                    override fun onGranted() {
+                        onGranted()
+                    }
+
+                    override fun onDenied() {
+                        ToastUtils.showShort("未授予文件权限，无法开启日志落盘")
+                        onDenied()
+                    }
+                }).request()
+        }
     }
 
     @Composable
@@ -1443,4 +1993,15 @@ class MainActivity : ComponentActivity() {
         )
     }
 }
+
+private data class AlarmHistoryRecord(
+    val timestamp: String,
+    val address: String,
+    val type: String,
+    val isStart: Boolean,
+    val eventId: Long,
+    val deviceUptimeMs: String,
+    val tiltDegrees: Double,
+    val peakG: Double
+)
 
